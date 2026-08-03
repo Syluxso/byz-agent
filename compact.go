@@ -25,6 +25,10 @@ func (c *Compactor) HandleTurn(ctx context.Context, conversationID, orgID, role 
 	if role != "" && role != "assistant" && role != "user" {
 		return nil
 	}
+
+	// Initial LLM title once the first assistant reply lands (placeholder titles only).
+	c.maybeTitleFromTurns(ctx, conversationID, orgID, role)
+
 	plan, err := c.store.planCompaction(ctx, conversationID, c.thresholds)
 	if errors.Is(err, errSkip) {
 		return nil
@@ -50,7 +54,8 @@ func (c *Compactor) HandleTurn(ctx context.Context, conversationID, orgID, role 
 	if publisher != nil {
 		publisher.PublishContext(*snap)
 	}
-	_ = orgID
+	// Refresh title from the new durable summary.
+	c.titleFromSummary(ctx, *snap)
 	return nil
 }
 

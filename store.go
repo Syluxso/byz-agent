@@ -27,6 +27,8 @@ type Conversation struct {
 	OrganizationID  string
 	TenantID        *string
 	UserID          string
+	Title           string
+	Status          string
 	ActiveContextID *string
 }
 
@@ -157,7 +159,10 @@ ALTER TABLE chat.conversations
 ALTER TABLE chat.turns
     ADD COLUMN IF NOT EXISTS token_estimate INT NOT NULL DEFAULT 0;
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migrateRuns(ctx)
 }
 
 func (s *Store) ResolveForOrg(ctx context.Context, orgID string) (ResolvedChatCreds, error) {
@@ -311,6 +316,97 @@ ORDER BY seq ASC`, conversationID, plan.CoversThrough, plan.NewCover)
 		return compactPlan{}, errSkip
 	}
 	return plan, nil
+}
+
+// titleNeedsGeneration is true while the conversation still has a placeholder title.
+func titleNeedsGeneration(title string) bool {
+	t := strings.TrimSpace(title)
+	return t == "" || t == "New conversation"
+}
+
+func (s *Store) getConversation(ctx context.Context, conversationID string) (Conversation, error) {
+	var c Conversation
+	var tenant, activeCtx sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+SELECT id::text, organization_id::text, tenant_id::text, user_id::text, title, status, active_context_id::text
+FROM chat.conversations WHERE id = $1::uuid`, conversationID,
+	).Scan(&c.ID, &c.OrganizationID, &tenant, &c.UserID, &c.Title, &c.Status, &activeCtx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Conversation{}, errNotFound
+	}
+	if err != nil {
+		return Conversation{}, err
+	}
+	if tenant.Valid && tenant.String != "" {
+		t := tenant.String
+		c.TenantID = &t
+	}
+	if activeCtx.Valid && activeCtx.String != "" {
+		a := activeCtx.String
+		c.ActiveContextID = &a
+	}
+	return c, nil
+}
+
+func (s *Store) listTurns(ctx context.Context, conversationID string, limit int) ([]Turn, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT seq, role, content, token_estimate
+FROM chat.turns
+WHERE conversation_id = $1::uuid
+ORDER BY seq ASC
+LIMIT $2`, conversationID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var turns []Turn
+	for rows.Next() {
+		var t Turn
+		if err := rows.Scan(&t.Seq, &t.Role, &t.Content, &t.TokenEstimate); err != nil {
+			return nil, err
+		}
+		turns = append(turns, t)
+	}
+	return turns, rows.Err()
+}
+
+// setConversationTitle updates the title and returns the conversation row used for events.
+func (s *Store) setConversationTitle(ctx context.Context, conversationID, title string) (Conversation, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return Conversation{}, fmt.Errorf("empty title")
+	}
+	if len([]rune(title)) > 80 {
+		r := []rune(title)
+		title = string(r[:80]) + "…"
+	}
+	var c Conversation
+	var tenant, activeCtx sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+UPDATE chat.conversations
+SET title = $2, updated_at = now()
+WHERE id = $1::uuid
+RETURNING id::text, organization_id::text, tenant_id::text, user_id::text, title, status, active_context_id::text`,
+		conversationID, title,
+	).Scan(&c.ID, &c.OrganizationID, &tenant, &c.UserID, &c.Title, &c.Status, &activeCtx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Conversation{}, errNotFound
+	}
+	if err != nil {
+		return Conversation{}, err
+	}
+	if tenant.Valid && tenant.String != "" {
+		t := tenant.String
+		c.TenantID = &t
+	}
+	if activeCtx.Valid && activeCtx.String != "" {
+		a := activeCtx.String
+		c.ActiveContextID = &a
+	}
+	return c, nil
 }
 
 func (s *Store) commitContext(ctx context.Context, plan compactPlan, summary, modelUsed string) (*ContextSnapshot, error) {

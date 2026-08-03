@@ -1,4 +1,4 @@
-BINARY=byz-compact
+BINARY=byz-agent
 
 .PHONY: build run test tidy
 

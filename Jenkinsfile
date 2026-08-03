@@ -2,9 +2,9 @@ pipeline {
     agent any
 
     environment {
-        DEPLOY_DIR = '/opt/services/byz-compact'
-        BINARY_NAME = 'byz-compact'
-        SUPERVISOR_PROGRAM = 'byz-compact'
+        DEPLOY_DIR = '/opt/services/byz-agent'
+        BINARY_NAME = 'byz-agent'
+        SUPERVISOR_PROGRAM = 'byz-agent'
     }
 
     stages {
@@ -46,7 +46,7 @@ pipeline {
 
     post {
         success {
-            echo 'byz-compact deployed'
+            echo 'byz-agent deployed'
         }
         failure {
             echo 'Build or deploy failed. Ensure Go, DB_URL/ENCRYPTION_KEY/KAFKA in supervisor env, and sudoers allow deploy.'

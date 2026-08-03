@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -16,10 +17,15 @@ func main() {
 	dbURL := env("DB_URL", "postgres://db:db@127.0.0.1:5439/chat?sslmode=disable")
 	encKey := env("ENCRYPTION_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	kafkaBootstrap := env("KAFKA_BOOTSTRAP", "localhost:9092")
-	kafkaGroup := env("KAFKA_GROUP", "byz-compact")
+	kafkaGroup := env("KAFKA_GROUP", "byz-agent")
 	turnsTopic := env("KAFKA_TOPIC_TURNS", "byz.chat.turn")
+	runsTopic := env("KAFKA_TOPIC_RUNS", "byz.chat.run")
 	contextTopic := env("KAFKA_TOPIC_CONTEXT", "byz.chat.context")
+	conversationsTopic := env("KAFKA_TOPIC_CONVERSATIONS", "byz.chat.conversation")
 	kafkaProduce := envBool("KAFKA_ENABLED", true)
+	envAPIKey := env("XAI_API_KEY", "")
+	envBaseURL := env("GROK_API_BASE", "https://api.x.ai/v1")
+	envModel := env("GROK_MODEL", "grok-4.5")
 
 	enc, err := NewCredentialEncryption(encKey)
 	if err != nil {
@@ -35,7 +41,7 @@ func main() {
 	}
 	defer store.Close()
 
-	pub, err := NewKafkaPublisher(splitCSV(kafkaBootstrap), kafkaProduce, contextTopic)
+	pub, err := NewKafkaPublisher(splitCSV(kafkaBootstrap), kafkaProduce, contextTopic, conversationsTopic, turnsTopic, runsTopic)
 	if err != nil {
 		log.Fatalf("kafka producer: %v", err)
 	}
@@ -49,13 +55,19 @@ func main() {
 			MinTurns:       envInt("COMPACT_MIN_TURNS", 16),
 			TailTurns:      envInt("COMPACT_TAIL_TURNS", 10),
 		},
-		envAPIKey:  env("XAI_API_KEY", ""),
-		envBaseURL: env("GROK_API_BASE", "https://api.x.ai/v1"),
-		envModel:   env("GROK_MODEL", "grok-4.5"),
+		envAPIKey:  envAPIKey,
+		envBaseURL: envBaseURL,
+		envModel:   envModel,
+	}
+	executor := &RunExecutor{
+		store:      store,
+		envAPIKey:  envAPIKey,
+		envBaseURL: envBaseURL,
+		envModel:   envModel,
 	}
 
 	logs := NewLogBuffer()
-	teeStdLog(logs, "byz-compact")
+	teeStdLog(logs, "byz-agent")
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", withCORS(func(w http.ResponseWriter, r *http.Request) {
@@ -64,10 +76,11 @@ func main() {
 	mux.HandleFunc("/actuator/health", withCORS(func(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusOK
 		body := map[string]any{
-			"status":           "UP",
-			"tokenThreshold":   compactor.thresholds.TokenThreshold,
+			"status":            "UP",
+			"tokenThreshold":    compactor.thresholds.TokenThreshold,
 			"minUncoveredTurns": compactor.thresholds.MinTurns,
-			"tailTurns":        compactor.thresholds.TailTurns,
+			"tailTurns":         compactor.thresholds.TailTurns,
+			"envFallback":       strings.TrimSpace(envAPIKey) != "",
 		}
 		if err := store.Ping(r.Context()); err != nil {
 			status = http.StatusServiceUnavailable
@@ -89,21 +102,49 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, logs.Tail(lines, r.URL.Query().Get("level")))
 	}))
+	mux.HandleFunc("/api/v1/ping", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost && r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		client := NewGrokClient(envAPIKey, envBaseURL, envModel)
+		if !client.Configured() {
+			// Try resolving is not possible without org; env only for unauthenticated ping.
+			writeProblem(w, http.StatusServiceUnavailable, "Service Unavailable", "XAI_API_KEY not configured on agent")
+			return
+		}
+		msgs := []ChatMessage{
+			{Role: "system", Content: defaultSystem},
+			{Role: "user", Content: "Reply with exactly: pong"},
+		}
+		callCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		out, err := client.Chat(callCtx, msgs)
+		if err != nil {
+			writeProblem(w, http.StatusBadGateway, "Bad Gateway", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"model":   out.Model,
+			"message": out.Message,
+		})
+	}))
 
 	addr := bind + ":" + port
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
-		log.Printf("byz-compact listening on http://%s group=%s turns=%s context=%s threshold=%d minTurns=%d tail=%d",
-			addr, kafkaGroup, turnsTopic, contextTopic,
-			compactor.thresholds.TokenThreshold, compactor.thresholds.MinTurns, compactor.thresholds.TailTurns)
-		logs.Add("INFO", "byz-compact", "listening on "+addr, nil)
+		log.Printf("byz-agent listening on http://%s group=%s turns=%s runs=%s context=%s",
+			addr, kafkaGroup, turnsTopic, runsTopic, contextTopic)
+		logs.Add("INFO", "byz-agent", "listening on "+addr, nil)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http: %v", err)
 		}
 	}()
 
 	go func() {
-		if err := runConsumer(ctx, splitCSV(kafkaBootstrap), kafkaGroup, turnsTopic, compactor); err != nil && ctx.Err() == nil {
+		topics := []string{turnsTopic, runsTopic}
+		if err := runConsumer(ctx, splitCSV(kafkaBootstrap), kafkaGroup, topics, compactor, executor); err != nil && ctx.Err() == nil {
 			log.Printf("consumer stopped: %v", err)
 		}
 	}()

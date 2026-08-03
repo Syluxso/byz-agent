@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -41,22 +42,61 @@ type ContextUpdatedEvent struct {
 	SummaryText      string  `json:"summaryText"`
 }
 
-type KafkaPublisher struct {
-	client  *kgo.Client
-	topic   string
-	enabled bool
+type ConversationUpdatedEvent struct {
+	EventID        string  `json:"eventId"`
+	Type           string  `json:"type"`
+	OccurredAt     string  `json:"occurredAt"`
+	OrganizationID string  `json:"organizationId"`
+	TenantID       *string `json:"tenantId"`
+	UserID         string  `json:"userId"`
+	ConversationID string  `json:"conversationId"`
+	Title          string  `json:"title"`
+	Status         string  `json:"status"`
 }
 
-func NewKafkaPublisher(brokers []string, enabled bool, topic string) (*KafkaPublisher, error) {
+type RunRequestedEvent struct {
+	EventID        string  `json:"eventId"`
+	Type           string  `json:"type"`
+	OccurredAt     string  `json:"occurredAt"`
+	OrganizationID string  `json:"organizationId"`
+	TenantID       *string `json:"tenantId"`
+	UserID         string  `json:"userId"`
+	ConversationID string  `json:"conversationId"`
+	RunID          string  `json:"runId"`
+	UserTurnID     *string `json:"userTurnId,omitempty"`
+	Source         string  `json:"source"`
+	Profile        string  `json:"profile"`
+	MaxSteps       int     `json:"maxSteps"`
+}
+
+type KafkaPublisher struct {
+	client             *kgo.Client
+	contextTopic       string
+	conversationsTopic string
+	turnsTopic         string
+	runsTopic          string
+	enabled            bool
+}
+
+func NewKafkaPublisher(brokers []string, enabled bool, contextTopic, conversationsTopic, turnsTopic, runsTopic string) (*KafkaPublisher, error) {
 	if !enabled {
 		return &KafkaPublisher{enabled: false}, nil
 	}
-	if topic == "" {
-		topic = "byz.chat.context"
+	if contextTopic == "" {
+		contextTopic = "byz.chat.context"
+	}
+	if conversationsTopic == "" {
+		conversationsTopic = "byz.chat.conversation"
+	}
+	if turnsTopic == "" {
+		turnsTopic = "byz.chat.turn"
+	}
+	if runsTopic == "" {
+		runsTopic = "byz.chat.run"
 	}
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
-		kgo.ClientID("byz-compact"),
+		kgo.ClientID("byz-agent"),
 		kgo.ProducerBatchMaxBytes(1_000_000),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 		kgo.ProduceRequestTimeout(2*time.Second),
@@ -65,7 +105,14 @@ func NewKafkaPublisher(brokers []string, enabled bool, topic string) (*KafkaPubl
 	if err != nil {
 		return nil, err
 	}
-	return &KafkaPublisher{client: client, topic: topic, enabled: true}, nil
+	return &KafkaPublisher{
+		client:             client,
+		contextTopic:       contextTopic,
+		conversationsTopic: conversationsTopic,
+		turnsTopic:         turnsTopic,
+		runsTopic:          runsTopic,
+		enabled:            true,
+	}, nil
 }
 
 func (p *KafkaPublisher) Close() {
@@ -74,10 +121,27 @@ func (p *KafkaPublisher) Close() {
 	}
 }
 
-func (p *KafkaPublisher) PublishContext(snap ContextSnapshot) {
+func (p *KafkaPublisher) produce(topic, key string, value any) {
 	if p == nil || !p.enabled || p.client == nil {
 		return
 	}
+	b, err := json.Marshal(value)
+	if err != nil {
+		log.Printf("kafka marshal %s: %v", topic, err)
+		return
+	}
+	if key == "" {
+		key = uuid.NewString()
+	}
+	rec := &kgo.Record{Topic: topic, Key: []byte(key), Value: b}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := p.client.ProduceSync(ctx, rec).FirstErr(); err != nil {
+		log.Printf("kafka produce %s: %v", topic, err)
+	}
+}
+
+func (p *KafkaPublisher) PublishContext(snap ContextSnapshot) {
 	ev := ContextUpdatedEvent{
 		EventID:          snap.EventID,
 		Type:             "context.updated",
@@ -93,19 +157,67 @@ func (p *KafkaPublisher) PublishContext(snap ContextSnapshot) {
 		Model:            snap.Model,
 		SummaryText:      snap.SummaryText,
 	}
-	b, err := json.Marshal(ev)
-	if err != nil {
-		log.Printf("kafka marshal context: %v", err)
-		return
+	p.produce(p.contextTopic, ev.ConversationID, ev)
+}
+
+func (p *KafkaPublisher) PublishConversationUpdated(conv Conversation) {
+	status := conv.Status
+	if status == "" {
+		status = "active"
 	}
-	key := ev.ConversationID
-	if key == "" {
-		key = ev.EventID
+	ev := ConversationUpdatedEvent{
+		EventID:        uuid.NewString(),
+		Type:           "conversation.updated",
+		OccurredAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		OrganizationID: conv.OrganizationID,
+		TenantID:       conv.TenantID,
+		UserID:         conv.UserID,
+		ConversationID: conv.ID,
+		Title:          conv.Title,
+		Status:         status,
 	}
-	rec := &kgo.Record{Topic: p.topic, Key: []byte(key), Value: b}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := p.client.ProduceSync(ctx, rec).FirstErr(); err != nil {
-		log.Printf("kafka produce %s: %v", p.topic, err)
+	p.produce(p.conversationsTopic, ev.ConversationID, ev)
+}
+
+func (p *KafkaPublisher) PublishTurn(ev TurnCreatedEvent) {
+	p.produce(p.turnsTopic, ev.ConversationID, ev)
+}
+
+func (p *KafkaPublisher) PublishRunRequested(ev RunRequestedEvent) {
+	p.produce(p.runsTopic, ev.ConversationID, ev)
+}
+
+func turnEvent(conv Conversation, turn PersistedTurn) TurnCreatedEvent {
+	return TurnCreatedEvent{
+		EventID:        turn.EventID,
+		Type:           "turn.created",
+		OccurredAt:     turn.CreatedAt.UTC().Format(time.RFC3339Nano),
+		OrganizationID: conv.OrganizationID,
+		TenantID:       conv.TenantID,
+		UserID:         conv.UserID,
+		ConversationID: conv.ID,
+		TurnID:         turn.ID,
+		Seq:            turn.Seq,
+		Role:           turn.Role,
+		Content:        turn.Content,
+		Model:          turn.Model,
+		TokenEstimate:  turn.TokenEstimate,
+	}
+}
+
+func runRequestedEvent(run Run) RunRequestedEvent {
+	return RunRequestedEvent{
+		EventID:        uuid.NewString(),
+		Type:           "run.requested",
+		OccurredAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		OrganizationID: run.OrganizationID,
+		TenantID:       run.TenantID,
+		UserID:         run.UserID,
+		ConversationID: run.ConversationID,
+		RunID:          run.ID,
+		UserTurnID:     run.UserTurnID,
+		Source:         run.Source,
+		Profile:        run.Profile,
+		MaxSteps:       run.MaxSteps,
 	}
 }

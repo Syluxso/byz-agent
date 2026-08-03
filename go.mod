@@ -1,4 +1,4 @@
-module github.com/Syluxso/byz-compact
+module github.com/Syluxso/byz-agent
 
 go 1.25.0
 

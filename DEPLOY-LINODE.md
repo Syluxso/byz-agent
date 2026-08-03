@@ -1,45 +1,36 @@
-# Deploy byz-compact on Linode
+# Deploy byz-agent on Linode
 
-Compaction worker. Port **8103** (health only).
+Chat intelligence worker (ex-byz-compact). Port **8103** (health only).
 
 ## Prerequisites
 
-1. Same Postgres `chat` DB as byz-chat
-2. Same `ENCRYPTION_KEY` as byz-chat (to read provider configs)
-3. Topics `byz.chat.turn` and `byz.chat.context` bootstrapped
-4. byz-chat redeployed with contexts schema
+1. Chat Postgres reachable
+2. Same `ENCRYPTION_KEY` as byz-chat
+3. Topics `byz.chat.turn`, `byz.chat.context`, `byz.chat.conversation` bootstrapped
 
-## Env
+## Env (supervisor)
 
 ```bash
 export PORT=8103
 export BIND=127.0.0.1
-export DB_URL=postgres://chat:CHAT_PASS@127.0.0.1:5432/chat?sslmode=disable
-export ENCRYPTION_KEY=...base64...
+export DB_URL=postgres://...
+export ENCRYPTION_KEY=...
 export KAFKA_BOOTSTRAP=127.0.0.1:9092
 export KAFKA_ENABLED=true
-export KAFKA_GROUP=byz-compact
+export KAFKA_GROUP=byz-agent
 export KAFKA_TOPIC_TURNS=byz.chat.turn
 export KAFKA_TOPIC_CONTEXT=byz.chat.context
-export COMPACT_TOKEN_THRESHOLD=2500
-export COMPACT_MIN_TURNS=16
-export COMPACT_TAIL_TURNS=10
-# optional fallback:
-# export XAI_API_KEY=xai-...
+export KAFKA_TOPIC_CONVERSATIONS=byz.chat.conversation
 ```
 
 | Item | Value |
-|------|--------|
-| Deploy dir | `/opt/services/byz-compact` |
-| Binary | `byz-compact` |
-| Supervisor | `byz-compact` |
-
-## Verify
+|------|-------|
+| Deploy dir | `/opt/services/byz-agent` |
+| Binary | `byz-agent` |
+| Supervisor | `byz-agent` |
 
 ```bash
 curl -s http://127.0.0.1:8103/actuator/health
-# After enough turns in a conversation:
-# - chat.contexts has rows
-# - conversations.active_context_id set
-# - Kafka byz.chat.context has context.updated
 ```
+
+Stop/remove old `byz-compact` supervisor program after cutover.

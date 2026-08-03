@@ -10,12 +10,15 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-func runConsumer(ctx context.Context, brokers []string, group, topic string, compactor *Compactor) error {
+func runConsumer(ctx context.Context, brokers []string, group string, topics []string, compactor *Compactor, executor *RunExecutor) error {
+	if len(topics) == 0 {
+		return nil
+	}
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumerGroup(group),
-		kgo.ConsumeTopics(topic),
-		kgo.ClientID("byz-compact"),
+		kgo.ConsumeTopics(topics...),
+		kgo.ClientID("byz-agent"),
 		kgo.FetchMaxWait(1*time.Second),
 		kgo.DisableAutoCommit(),
 	)
@@ -24,7 +27,7 @@ func runConsumer(ctx context.Context, brokers []string, group, topic string, com
 	}
 	defer client.Close()
 
-	log.Printf("kafka consumer group=%s topic=%s", group, topic)
+	log.Printf("kafka consumer group=%s topics=%v", group, topics)
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -48,11 +51,11 @@ func runConsumer(ctx context.Context, brokers []string, group, topic string, com
 		for !iter.Done() {
 			rec := iter.Next()
 			for {
-				err := handleTurnRecord(ctx, compactor, rec.Value)
+				err := handleRecord(ctx, compactor, executor, rec.Value)
 				if err == nil {
 					break
 				}
-				log.Printf("compact handle offset=%d: %v (retry)", rec.Offset, err)
+				log.Printf("agent handle offset=%d: %v (retry)", rec.Offset, err)
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -66,18 +69,37 @@ func runConsumer(ctx context.Context, brokers []string, group, topic string, com
 	}
 }
 
-func handleTurnRecord(ctx context.Context, compactor *Compactor, value []byte) error {
-	var ev TurnCreatedEvent
-	if err := json.Unmarshal(value, &ev); err != nil {
-		log.Printf("skip invalid turn json: %v", err)
+func handleRecord(ctx context.Context, compactor *Compactor, executor *RunExecutor, value []byte) error {
+	var envelope struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(value, &envelope); err != nil {
+		log.Printf("skip invalid json: %v", err)
 		return nil
 	}
-	if ev.Type != "" && ev.Type != "turn.created" {
+	switch envelope.Type {
+	case "run.requested":
+		var ev RunRequestedEvent
+		if err := json.Unmarshal(value, &ev); err != nil {
+			log.Printf("skip invalid run json: %v", err)
+			return nil
+		}
+		return executor.HandleRunRequested(ctx, ev.RunID)
+	case "turn.created", "":
+		var ev TurnCreatedEvent
+		if err := json.Unmarshal(value, &ev); err != nil {
+			log.Printf("skip invalid turn json: %v", err)
+			return nil
+		}
+		if ev.Type != "" && ev.Type != "turn.created" {
+			return nil
+		}
+		conversationID := strings.TrimSpace(ev.ConversationID)
+		if conversationID == "" {
+			return nil
+		}
+		return compactor.HandleTurn(ctx, conversationID, ev.OrganizationID, ev.Role)
+	default:
 		return nil
 	}
-	conversationID := strings.TrimSpace(ev.ConversationID)
-	if conversationID == "" {
-		return nil
-	}
-	return compactor.HandleTurn(ctx, conversationID, ev.OrganizationID, ev.Role)
 }
