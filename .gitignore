@@ -1,0 +1,6 @@
+/byz-compact
+/byz-compact.exe
+*.exe
+*.test
+.idea/
+.vscode/
