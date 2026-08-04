@@ -29,7 +29,7 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 | Tool | Backend | Scope |
 |------|---------|--------|
 | `fetch_url` | byz-fetch | Public web (SSRF-safe) |
-| `search` | byz-search | **Forced** from chat run: `organizationId` + optional `tenantId` + `userId` (shared docs or owned by user). Model only supplies `q` / `size`. |
+| `search` | byz-search | **Forced** from chat run: `organizationId` + `userId` (shared docs or owned by user). Tenant is **not** applied (org-wide corpus). Model only supplies `q` / `size`. |
 
 Both tools use IAM **client_credentials** (same `IAM_CLIENT_ID` / secret). Search requires byz-search to treat the agent org as platform admin (`BYZ_ADMIN_ORGANIZATION_ID` = Byz org UUID) so agent may pass `organizationId` for the run’s customer org.
 

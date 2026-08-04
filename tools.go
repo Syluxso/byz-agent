@@ -49,18 +49,21 @@ func searchToolDef() ToolDef {
 	return ToolDef{
 		Type: "function",
 		Function: ToolDefFunc{
-			Name:        "search",
-			Description: "Search the caller's organization knowledge base (indexed files and content). Results are automatically limited to this organization, the conversation tenant when present, and documents shared with the org or owned by the current user. Do not invent hits. Use for internal docs, not the public web.",
+			Name: "search",
+			Description: "Search the caller's organization knowledge base (indexed files). Scope is automatic: organization + documents shared with the org or owned by the current user (no tenant filter). " +
+				"Normal queries are keyword contains — total is matches for that query, not the whole index. " +
+				"To count all visible docs, call with q \"*:*\" (or \"*\") and read the total field. " +
+				"Do not invent hits. Not for the public web (use fetch_url).",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"q": map[string]any{
 						"type":        "string",
-						"description": "Search query (keywords or short phrase).",
+						"description": "Keywords, or *:* / * to match all docs in scope.",
 					},
 					"size": map[string]any{
 						"type":        "integer",
-						"description": "Max hits to return (default 8, max 20).",
+						"description": "Max hits to return (default 8, max 20). total can still be larger.",
 						"minimum":     1,
 						"maximum":     20,
 					},
@@ -212,8 +215,8 @@ type searchAPIResponse struct {
 	} `json:"hits"`
 }
 
-// Search runs a scoped search. organizationID is required; tenantID and userID are applied when non-empty.
-// The model never chooses org/tenant/user — those come from the chat run only.
+// Search runs a scoped search. organizationID is required; userID when set applies shared-or-mine.
+// tenantID is optional (usually empty — org-wide index). Model never chooses org/tenant/user.
 func (c *SearchClient) Search(ctx context.Context, organizationID, tenantID, userID, q string, size int) (string, error) {
 	if !c.Enabled() {
 		return "", fmt.Errorf("search tool not configured")

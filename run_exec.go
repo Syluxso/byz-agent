@@ -226,14 +226,12 @@ func (e *RunExecutor) runTool(ctx context.Context, run Run, tc ToolCall) (string
 		}
 		q := toolArgString(args, "q")
 		size := toolArgInt(args, "size", 8)
-		tenant := ""
-		if run.TenantID != nil {
-			tenant = *run.TenantID
-		}
 		toolCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		// Scope always from the run — model cannot pick org/tenant/user.
-		return e.search.Search(toolCtx, run.OrganizationID, tenant, run.UserID, q, size)
+		// Scope from the run only: org + user (shared-or-mine).
+		// Do not pass tenant — most indexed docs are org-wide (null tenant_id);
+		// forcing chat tenant was hiding the corpus.
+		return e.search.Search(toolCtx, run.OrganizationID, "", run.UserID, q, size)
 	default:
 		return "", errors.New("unknown tool: " + name)
 	}
