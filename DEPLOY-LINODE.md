@@ -21,7 +21,14 @@ export KAFKA_GROUP=byz-agent
 export KAFKA_TOPIC_TURNS=byz.chat.turn
 export KAFKA_TOPIC_CONTEXT=byz.chat.context
 export KAFKA_TOPIC_CONVERSATIONS=byz.chat.conversation
+export BYZ_FETCH_URI=http://127.0.0.1:8104
+export IAM_URL=https://iam.byzantineapp.dev
+export IAM_CLIENT_ID=byz-agent
+export IAM_CLIENT_SECRET=...   # confidential client in IAM (client_credentials)
 ```
+
+byz-fetch accepts only IAM JWTs (JWKS). Agent mints a service token; no shared internal key.
+
 
 | Item | Value |
 |------|-------|

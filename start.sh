@@ -17,5 +17,10 @@ export COMPACT_TAIL_TURNS="${COMPACT_TAIL_TURNS:-10}"
 export GROK_API_BASE="${GROK_API_BASE:-https://api.x.ai/v1}"
 export GROK_MODEL="${GROK_MODEL:-grok-4.5}"
 # Prefer Config → Chat Providers. Optional: XAI_API_KEY
+# Tool: fetch_url → byz-fetch with IAM client_credentials JWT
+export BYZ_FETCH_URI="${BYZ_FETCH_URI:-http://127.0.0.1:8104}"
+export IAM_URL="${IAM_URL:-https://iam.byzantineapp.dev}"
+# export IAM_CLIENT_ID=byz-agent
+# export IAM_CLIENT_SECRET=...
 
 exec /opt/services/byz-agent/byz-agent

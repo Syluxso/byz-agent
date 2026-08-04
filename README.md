@@ -1,6 +1,6 @@
 # byz-agent
 
-Async intelligence / execution worker for Byzantine chat. Shares the **chat** Postgres DB with byz-chat. Calls the LLM, runs tool loops (future), compaction, and titles.
+Async intelligence / execution worker for Byzantine chat. Shares the **chat** Postgres DB with byz-chat. Calls the LLM, runs the tool loop (`fetch_url` → byz-fetch), compaction, and titles.
 
 | Setting | Default |
 |---------|---------|
@@ -23,8 +23,8 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 4. Insert `chat.contexts`, set `conversations.active_context_id`
 5. Emit `context.updated`, then refresh title
 
-### Target architecture
-`byz-chat` accepts user turns and emits `run.requested`. This service claims runs, calls Grok (tool loop), writes assistant turns, and keeps compact/title side-effects. Admin UI uses **SSE** for run/turn progress (posts stay on normal HTTP).
+### Runs / tools
+`byz-chat` accepts user turns and emits `run.requested`. This service claims runs, calls Grok with tools (currently `fetch_url`), executes tool results, writes assistant turns, and keeps compact/title side-effects. Run steps: `grok_call` / `tool_calls` / `tool_result`. Admin UI uses **SSE** for run/turn progress.
 
 ## Config
 
@@ -42,7 +42,13 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 | `COMPACT_MIN_TURNS` | `16` |
 | `COMPACT_TAIL_TURNS` | `10` |
 | `XAI_API_KEY` | optional fallback |
+| `BYZ_FETCH_URI` | `http://127.0.0.1:8104` (fetch_url tool) |
+| `IAM_URL` | `http://127.0.0.1:8082` — mint service JWT for byz-fetch |
+| `IAM_CLIENT_ID` | confidential client (e.g. `byz-agent`) |
+| `IAM_CLIENT_SECRET` | client secret |
 | `GROK_MODEL` | `grok-4.5` |
+
+`fetch_url` is enabled when `BYZ_FETCH_URI` + IAM client credentials are set. Agent uses **client_credentials** against IAM, then `Authorization: Bearer` on byz-fetch (same JWT model as other services).
 
 For quicker local tests: `COMPACT_MIN_TURNS=4` `COMPACT_TAIL_TURNS=2` `COMPACT_TOKEN_THRESHOLD=200`.
 

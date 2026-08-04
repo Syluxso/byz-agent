@@ -26,6 +26,10 @@ func main() {
 	envAPIKey := env("XAI_API_KEY", "")
 	envBaseURL := env("GROK_API_BASE", "https://api.x.ai/v1")
 	envModel := env("GROK_MODEL", "grok-4.5")
+	fetchURI := env("BYZ_FETCH_URI", "http://127.0.0.1:8104")
+	iamURL := env("IAM_URL", "http://127.0.0.1:8082")
+	iamClientID := env("IAM_CLIENT_ID", "")
+	iamClientSecret := env("IAM_CLIENT_SECRET", "")
 
 	enc, err := NewCredentialEncryption(encKey)
 	if err != nil {
@@ -59,11 +63,19 @@ func main() {
 		envBaseURL: envBaseURL,
 		envModel:   envModel,
 	}
+	iamTokens := NewIAMTokenSource(iamURL, iamClientID, iamClientSecret)
+	fetchClient := NewFetchClient(fetchURI, iamTokens)
+	if fetchClient.Enabled() {
+		log.Printf("fetch_url tool enabled via %s (IAM client_credentials clientId=%s)", fetchURI, iamClientID)
+	} else {
+		log.Printf("fetch_url tool disabled (set BYZ_FETCH_URI + IAM_URL + IAM_CLIENT_ID + IAM_CLIENT_SECRET)")
+	}
 	executor := &RunExecutor{
 		store:      store,
 		envAPIKey:  envAPIKey,
 		envBaseURL: envBaseURL,
 		envModel:   envModel,
+		fetch:      fetchClient,
 	}
 
 	logs := NewLogBuffer()
@@ -81,6 +93,10 @@ func main() {
 			"minUncoveredTurns": compactor.thresholds.MinTurns,
 			"tailTurns":         compactor.thresholds.TailTurns,
 			"envFallback":       strings.TrimSpace(envAPIKey) != "",
+			"fetchTool":         fetchClient.Enabled(),
+			"fetchUri":          fetchURI,
+			"iamUrl":            iamURL,
+			"iamClientId":       iamClientID,
 		}
 		if err := store.Ping(r.Context()); err != nil {
 			status = http.StatusServiceUnavailable
