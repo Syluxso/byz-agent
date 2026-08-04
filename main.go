@@ -27,6 +27,7 @@ func main() {
 	envBaseURL := env("GROK_API_BASE", "https://api.x.ai/v1")
 	envModel := env("GROK_MODEL", "grok-4.5")
 	fetchURI := env("BYZ_FETCH_URI", "http://127.0.0.1:8104")
+	searchURI := env("BYZ_SEARCH_URI", "http://127.0.0.1:8099")
 	iamURL := env("IAM_URL", "http://127.0.0.1:8082")
 	iamClientID := env("IAM_CLIENT_ID", "")
 	iamClientSecret := env("IAM_CLIENT_SECRET", "")
@@ -65,10 +66,16 @@ func main() {
 	}
 	iamTokens := NewIAMTokenSource(iamURL, iamClientID, iamClientSecret)
 	fetchClient := NewFetchClient(fetchURI, iamTokens)
+	searchClient := NewSearchClient(searchURI, iamTokens)
 	if fetchClient.Enabled() {
-		log.Printf("fetch_url tool enabled via %s (IAM client_credentials clientId=%s)", fetchURI, iamClientID)
+		log.Printf("fetch_url tool enabled via %s (IAM clientId=%s)", fetchURI, iamClientID)
 	} else {
 		log.Printf("fetch_url tool disabled (set BYZ_FETCH_URI + IAM_URL + IAM_CLIENT_ID + IAM_CLIENT_SECRET)")
+	}
+	if searchClient.Enabled() {
+		log.Printf("search tool enabled via %s (IAM clientId=%s; scopes from chat run)", searchURI, iamClientID)
+	} else {
+		log.Printf("search tool disabled (set BYZ_SEARCH_URI + IAM_URL + IAM_CLIENT_ID + IAM_CLIENT_SECRET)")
 	}
 	executor := &RunExecutor{
 		store:      store,
@@ -76,6 +83,7 @@ func main() {
 		envBaseURL: envBaseURL,
 		envModel:   envModel,
 		fetch:      fetchClient,
+		search:     searchClient,
 	}
 
 	logs := NewLogBuffer()
@@ -95,8 +103,11 @@ func main() {
 			"envFallback":       strings.TrimSpace(envAPIKey) != "",
 			"fetchTool":         fetchClient.Enabled(),
 			"fetchUri":          fetchURI,
+			"searchTool":        searchClient.Enabled(),
+			"searchUri":         searchURI,
 			"iamUrl":            iamURL,
 			"iamClientId":       iamClientID,
+			"tools":             toolDefNames(enabledTools(fetchClient, searchClient)),
 		}
 		if err := store.Ping(r.Context()); err != nil {
 			status = http.StatusServiceUnavailable

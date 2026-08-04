@@ -22,12 +22,13 @@ export KAFKA_TOPIC_TURNS=byz.chat.turn
 export KAFKA_TOPIC_CONTEXT=byz.chat.context
 export KAFKA_TOPIC_CONVERSATIONS=byz.chat.conversation
 export BYZ_FETCH_URI=http://127.0.0.1:8104
+export BYZ_SEARCH_URI=http://127.0.0.1:8099
 export IAM_URL=https://iam.byzantineapp.dev
 export IAM_CLIENT_ID=byz-agent
 export IAM_CLIENT_SECRET=...   # confidential client in IAM (client_credentials)
 ```
 
-byz-fetch accepts only IAM JWTs (JWKS). Agent mints a service token; no shared internal key.
+Agent mints a service JWT for tools. **byz-search** must set `BYZ_ADMIN_ORGANIZATION_ID` to the Byz platform org UUID (same org as `byz-agent` client) so agent can pass the chat run’s `organizationId`. Prefer the agent IAM client with **no tenant** for multi-tenant search.
 
 
 | Item | Value |

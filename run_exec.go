@@ -15,6 +15,7 @@ type RunExecutor struct {
 	envBaseURL string
 	envModel   string
 	fetch      *FetchClient
+	search     *SearchClient
 }
 
 func (e *RunExecutor) HandleRunRequested(ctx context.Context, runID string) error {
@@ -58,9 +59,8 @@ func (e *RunExecutor) executeClaimed(ctx context.Context, run Run) error {
 		return err
 	}
 
-	var tools []ToolDef
-	if e.fetch != nil && e.fetch.Enabled() {
-		tools = []ToolDef{fetchURLToolDef()}
+	tools := enabledTools(e.fetch, e.search)
+	if len(tools) > 0 {
 		if len(msgs) > 0 && msgs[0].Role == "system" {
 			msgs[0].Content = strings.TrimSpace(msgs[0].Content) + "\n\n" + toolSystemExtra
 		} else {
@@ -68,9 +68,11 @@ func (e *RunExecutor) executeClaimed(ctx context.Context, run Run) error {
 		}
 	}
 	_ = e.store.AddRunStep(ctx, run.ID, "window_loaded", map[string]any{
-		"messages":   len(msgs),
-		"tools":      len(tools),
-		"fetchTool":  e.fetch != nil && e.fetch.Enabled(),
+		"messages":    len(msgs),
+		"tools":       len(tools),
+		"toolNames":   toolDefNames(tools),
+		"fetchTool":   e.fetch != nil && e.fetch.Enabled(),
+		"searchTool":  e.search != nil && e.search.Enabled(),
 	})
 
 	client, err := e.resolveClient(ctx, run.OrganizationID)
@@ -218,6 +220,20 @@ func (e *RunExecutor) runTool(ctx context.Context, run Run, tc ToolCall) (string
 		defer cancel()
 		// Auth is the agent service JWT (client_credentials). Run org/user stay in chat DB / run steps.
 		return e.fetch.FetchURL(toolCtx, url, maxChars)
+	case "search":
+		if e.search == nil || !e.search.Enabled() {
+			return "", errors.New("search is not configured")
+		}
+		q := toolArgString(args, "q")
+		size := toolArgInt(args, "size", 8)
+		tenant := ""
+		if run.TenantID != nil {
+			tenant = *run.TenantID
+		}
+		toolCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		// Scope always from the run — model cannot pick org/tenant/user.
+		return e.search.Search(toolCtx, run.OrganizationID, tenant, run.UserID, q, size)
 	default:
 		return "", errors.New("unknown tool: " + name)
 	}
@@ -227,6 +243,14 @@ func toolCallNames(calls []ToolCall) []string {
 	out := make([]string, 0, len(calls))
 	for _, c := range calls {
 		out = append(out, c.Function.Name)
+	}
+	return out
+}
+
+func toolDefNames(tools []ToolDef) []string {
+	out := make([]string, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, t.Function.Name)
 	}
 	return out
 }

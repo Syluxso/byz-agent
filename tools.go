@@ -11,11 +11,12 @@ import (
 	"time"
 )
 
-const toolSystemExtra = `You have tools. Use them when you need live page content.
-Rules:
-- Never claim you fetched or read a URL unless you called fetch_url.
-- If fetch_url fails or is blocked, say you could not retrieve it; do not invent page contents.
-- Prefer answering from conversation context when a fetch is unnecessary.
+const toolSystemExtra = `You have tools for live data. Rules:
+- Never claim you fetched a URL or searched internal docs unless you called the matching tool.
+- If a tool fails or returns no hits, say so; do not invent page contents or private documents.
+- fetch_url is for public http(s) pages only.
+- search is for this organization's indexed knowledge base only (scoped to the current user/tenant automatically). Prefer search for internal files and company content.
+- Prefer answering from conversation context when a tool is unnecessary.
 - After tools return, give a clear final answer to the user.`
 
 func fetchURLToolDef() ToolDef {
@@ -42,6 +43,44 @@ func fetchURLToolDef() ToolDef {
 			},
 		},
 	}
+}
+
+func searchToolDef() ToolDef {
+	return ToolDef{
+		Type: "function",
+		Function: ToolDefFunc{
+			Name:        "search",
+			Description: "Search the caller's organization knowledge base (indexed files and content). Results are automatically limited to this organization, the conversation tenant when present, and documents shared with the org or owned by the current user. Do not invent hits. Use for internal docs, not the public web.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"q": map[string]any{
+						"type":        "string",
+						"description": "Search query (keywords or short phrase).",
+					},
+					"size": map[string]any{
+						"type":        "integer",
+						"description": "Max hits to return (default 8, max 20).",
+						"minimum":     1,
+						"maximum":     20,
+					},
+				},
+				"required": []string{"q"},
+			},
+		},
+	}
+}
+
+// enabledTools returns the tool defs currently available to the model.
+func enabledTools(fetch *FetchClient, search *SearchClient) []ToolDef {
+	var tools []ToolDef
+	if fetch != nil && fetch.Enabled() {
+		tools = append(tools, fetchURLToolDef())
+	}
+	if search != nil && search.Enabled() {
+		tools = append(tools, searchToolDef())
+	}
+	return tools
 }
 
 // FetchClient calls byz-fetch with an IAM Bearer JWT (client_credentials).
@@ -129,6 +168,139 @@ func (c *FetchClient) FetchURL(ctx context.Context, rawURL string, maxChars int)
 		"title":     out.Title,
 		"truncated": out.Truncated,
 		"content":   out.Content,
+	})
+	return string(payload), nil
+}
+
+// SearchClient calls byz-search with IAM service JWT + forced org/tenant/user from the run.
+type SearchClient struct {
+	baseURL string
+	tokens  *IAMTokenSource
+	http    *http.Client
+}
+
+func NewSearchClient(baseURL string, tokens *IAMTokenSource) *SearchClient {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	return &SearchClient{
+		baseURL: baseURL,
+		tokens:  tokens,
+		http:    &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+func (c *SearchClient) Enabled() bool {
+	return c != nil && c.baseURL != "" && c.tokens != nil && c.tokens.Configured()
+}
+
+type searchAPIResponse struct {
+	Q          string `json:"q"`
+	Page       int    `json:"page"`
+	Size       int    `json:"size"`
+	Total      int64  `json:"total"`
+	DurationMs int64  `json:"durationMs"`
+	Hits       []struct {
+		ID             string   `json:"id"`
+		Title          string   `json:"title"`
+		Snippet        string   `json:"snippet"`
+		Score          float64  `json:"score"`
+		Source         string   `json:"source"`
+		Path           string   `json:"path"`
+		OrganizationID string   `json:"organizationId"`
+		TenantID       string   `json:"tenantId"`
+		UserID         string   `json:"userId"`
+		Tags           []string `json:"tags"`
+	} `json:"hits"`
+}
+
+// Search runs a scoped search. organizationID is required; tenantID and userID are applied when non-empty.
+// The model never chooses org/tenant/user — those come from the chat run only.
+func (c *SearchClient) Search(ctx context.Context, organizationID, tenantID, userID, q string, size int) (string, error) {
+	if !c.Enabled() {
+		return "", fmt.Errorf("search tool not configured")
+	}
+	organizationID = strings.TrimSpace(organizationID)
+	q = strings.TrimSpace(q)
+	if organizationID == "" {
+		return "", fmt.Errorf("organization required for search")
+	}
+	if q == "" {
+		return "", fmt.Errorf("q required")
+	}
+	if len(q) > 1000 {
+		q = q[:1000]
+	}
+	if size <= 0 {
+		size = 8
+	}
+	if size > 20 {
+		size = 20
+	}
+
+	token, err := c.tokens.Token(ctx)
+	if err != nil {
+		return "", fmt.Errorf("iam token for search: %w", err)
+	}
+
+	u, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/search", nil)
+	if err != nil {
+		return "", err
+	}
+	qv := u.URL.Query()
+	qv.Set("q", q)
+	qv.Set("page", "0")
+	qv.Set("size", fmt.Sprintf("%d", size))
+	// Platform agent JWT is Byz org; force target org from the run.
+	qv.Set("organizationId", organizationID)
+	if strings.TrimSpace(tenantID) != "" {
+		qv.Set("tenantId", strings.TrimSpace(tenantID))
+	}
+	if strings.TrimSpace(userID) != "" {
+		qv.Set("userId", strings.TrimSpace(userID))
+	}
+	u.URL.RawQuery = qv.Encode()
+	u.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := c.http.Do(u)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("byz-search status %d: %s", resp.StatusCode, truncate(string(raw), 300))
+	}
+	var out searchAPIResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", fmt.Errorf("byz-search decode: %w", err)
+	}
+
+	// Compact payload for the model (no huge bodies).
+	hits := make([]map[string]any, 0, len(out.Hits))
+	for _, h := range out.Hits {
+		hits = append(hits, map[string]any{
+			"id":      h.ID,
+			"title":   h.Title,
+			"snippet": truncate(h.Snippet, 400),
+			"score":   h.Score,
+			"source":  h.Source,
+			"path":    h.Path,
+			"tags":    h.Tags,
+		})
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"q":          out.Q,
+		"total":      out.Total,
+		"hitCount":   len(hits),
+		"durationMs": out.DurationMs,
+		"scope": map[string]string{
+			"organizationId": organizationID,
+			"tenantId":       strings.TrimSpace(tenantID),
+			"userId":         strings.TrimSpace(userID),
+		},
+		"hits": hits,
 	})
 	return string(payload), nil
 }

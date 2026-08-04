@@ -24,7 +24,14 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 5. Emit `context.updated`, then refresh title
 
 ### Runs / tools
-`byz-chat` accepts user turns and emits `run.requested`. This service claims runs, calls Grok with tools (currently `fetch_url`), executes tool results, writes assistant turns, and keeps compact/title side-effects. Run steps: `grok_call` / `tool_calls` / `tool_result`. Admin UI uses **SSE** for run/turn progress.
+`byz-chat` accepts user turns and emits `run.requested`. This service claims runs, calls Grok with tools, executes tool results, writes assistant turns, and keeps compact/title side-effects. Run steps: `grok_call` / `tool_calls` / `tool_result`. Admin UI uses **SSE** for run/turn progress.
+
+| Tool | Backend | Scope |
+|------|---------|--------|
+| `fetch_url` | byz-fetch | Public web (SSRF-safe) |
+| `search` | byz-search | **Forced** from chat run: `organizationId` + optional `tenantId` + `userId` (shared docs or owned by user). Model only supplies `q` / `size`. |
+
+Both tools use IAM **client_credentials** (same `IAM_CLIENT_ID` / secret). Search requires byz-search to treat the agent org as platform admin (`BYZ_ADMIN_ORGANIZATION_ID` = Byz org UUID) so agent may pass `organizationId` for the run’s customer org.
 
 ## Config
 
@@ -43,12 +50,13 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 | `COMPACT_TAIL_TURNS` | `10` |
 | `XAI_API_KEY` | optional fallback |
 | `BYZ_FETCH_URI` | `http://127.0.0.1:8104` (fetch_url tool) |
-| `IAM_URL` | `http://127.0.0.1:8082` — mint service JWT for byz-fetch |
-| `IAM_CLIENT_ID` | confidential client (e.g. `byz-agent`) |
+| `BYZ_SEARCH_URI` | `http://127.0.0.1:8099` (search tool) |
+| `IAM_URL` | `http://127.0.0.1:8082` — mint service JWT for tools |
+| `IAM_CLIENT_ID` | confidential client (e.g. `byz-agent`) on Byz org |
 | `IAM_CLIENT_SECRET` | client secret |
 | `GROK_MODEL` | `grok-4.5` |
 
-`fetch_url` is enabled when `BYZ_FETCH_URI` + IAM client credentials are set. Agent uses **client_credentials** against IAM, then `Authorization: Bearer` on byz-fetch (same JWT model as other services).
+Tools enable when their URI + IAM client credentials are set. Prefer **no tenant** on the `byz-agent` IAM client so multi-tenant `tenantId` query params are accepted by byz-search.
 
 For quicker local tests: `COMPACT_MIN_TURNS=4` `COMPACT_TAIL_TURNS=2` `COMPACT_TOKEN_THRESHOLD=200`.
 
