@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -15,7 +16,8 @@ const toolSystemExtra = `You have tools for live data. Rules:
 - Never claim you fetched a URL or searched internal docs unless you called the matching tool.
 - If a tool fails or returns no hits, say so; do not invent page contents or private documents.
 - fetch_url is for public http(s) pages only.
-- search is for this organization's indexed knowledge base only (scoped to the current user/tenant automatically). Prefer search for internal files and company content.
+- search finds internal indexed docs (snippets + ids). Scope is org + shared-or-mine automatically.
+- get_document loads the full indexed text for one search hit id. Use after search when the user needs the whole document, not only a snippet.
 - Prefer answering from conversation context when a tool is unnecessary.
 - After tools return, give a clear final answer to the user.`
 
@@ -51,6 +53,7 @@ func searchToolDef() ToolDef {
 		Function: ToolDefFunc{
 			Name: "search",
 			Description: "Search the caller's organization knowledge base (indexed files). Scope is automatic: organization + documents shared with the org or owned by the current user (no tenant filter). " +
+				"Returns snippets and document ids — not full bodies. Use get_document with a hit id for full indexed text. " +
 				"Normal queries are keyword contains — total is matches for that query, not the whole index. " +
 				"To count all visible docs, call with q \"*:*\" (or \"*\") and read the total field. " +
 				"Do not invent hits. Not for the public web (use fetch_url).",
@@ -74,6 +77,34 @@ func searchToolDef() ToolDef {
 	}
 }
 
+func getDocumentToolDef() ToolDef {
+	return ToolDef{
+		Type: "function",
+		Function: ToolDefFunc{
+			Name: "get_document",
+			Description: "Load the full indexed text for one knowledge-base document by id (from a prior search hit). " +
+				"Scope is automatic (org + shared-or-mine). Returns extracted/indexed content (may be truncated for large docs), not necessarily the original binary file. " +
+				"Use after search when the user needs the entire document or full context.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{
+						"type":        "string",
+						"description": "Document id from a search hit.",
+					},
+					"maxChars": map[string]any{
+						"type":        "integer",
+						"description": "Optional max characters of content to return (server also caps).",
+						"minimum":     1000,
+						"maximum":     200000,
+					},
+				},
+				"required": []string{"id"},
+			},
+		},
+	}
+}
+
 // enabledTools returns the tool defs currently available to the model.
 func enabledTools(fetch *FetchClient, search *SearchClient) []ToolDef {
 	var tools []ToolDef
@@ -81,7 +112,7 @@ func enabledTools(fetch *FetchClient, search *SearchClient) []ToolDef {
 		tools = append(tools, fetchURLToolDef())
 	}
 	if search != nil && search.Enabled() {
-		tools = append(tools, searchToolDef())
+		tools = append(tools, searchToolDef(), getDocumentToolDef())
 	}
 	return tools
 }
@@ -118,11 +149,33 @@ type fetchAPIResponse struct {
 	BytesRead   int    `json:"bytesRead"`
 }
 
+// normalizeFetchURL fixes common typos (e.g. ttps://, missing scheme on github.com).
+func normalizeFetchURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return raw
+	}
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.HasPrefix(lower, "ttps://"):
+		return "h" + raw
+	case strings.HasPrefix(lower, "tps://"):
+		return "ht" + raw
+	case strings.HasPrefix(lower, "htps://"):
+		return "https://" + raw[len("htps://"):]
+	case !strings.Contains(raw, "://") &&
+		(strings.HasPrefix(lower, "github.com/") || strings.HasPrefix(lower, "www.")):
+		return "https://" + raw
+	default:
+		return raw
+	}
+}
+
 func (c *FetchClient) FetchURL(ctx context.Context, rawURL string, maxChars int) (string, error) {
 	if !c.Enabled() {
 		return "", fmt.Errorf("fetch_url tool not configured")
 	}
-	rawURL = strings.TrimSpace(rawURL)
+	rawURL = normalizeFetchURL(rawURL)
 	if rawURL == "" {
 		return "", fmt.Errorf("url required")
 	}
@@ -293,17 +346,109 @@ func (c *SearchClient) Search(ctx context.Context, organizationID, tenantID, use
 			"tags":    h.Tags,
 		})
 	}
+	scope := map[string]string{"organizationId": organizationID}
+	if strings.TrimSpace(userID) != "" {
+		scope["userId"] = strings.TrimSpace(userID)
+	}
+	if strings.TrimSpace(tenantID) != "" {
+		scope["tenantId"] = strings.TrimSpace(tenantID)
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"q":          out.Q,
 		"total":      out.Total,
 		"hitCount":   len(hits),
 		"durationMs": out.DurationMs,
+		"scope":      scope,
+		"hits":       hits,
+	})
+	return string(payload), nil
+}
+
+// GetDocument loads full indexed content for one Solr doc id (scoped by org + user).
+func (c *SearchClient) GetDocument(ctx context.Context, organizationID, userID, docID string, maxChars int) (string, error) {
+	if !c.Enabled() {
+		return "", fmt.Errorf("search tools not configured")
+	}
+	docID = strings.TrimSpace(docID)
+	organizationID = strings.TrimSpace(organizationID)
+	if docID == "" {
+		return "", fmt.Errorf("document id required")
+	}
+	if organizationID == "" {
+		return "", fmt.Errorf("organization required")
+	}
+
+	token, err := c.tokens.Token(ctx)
+	if err != nil {
+		return "", fmt.Errorf("iam token for document: %w", err)
+	}
+
+	path := c.baseURL + "/api/v1/documents/" + url.PathEscape(docID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return "", err
+	}
+	qv := req.URL.Query()
+	qv.Set("organizationId", organizationID)
+	if strings.TrimSpace(userID) != "" {
+		qv.Set("userId", strings.TrimSpace(userID))
+	}
+	req.URL.RawQuery = qv.Encode()
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	// Allow large document bodies (capped server-side).
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("byz-search document status %d: %s", resp.StatusCode, truncate(string(raw), 300))
+	}
+
+	var out struct {
+		ID           string   `json:"id"`
+		Title        string   `json:"title"`
+		Source       string   `json:"source"`
+		Path         string   `json:"path"`
+		Content      string   `json:"content"`
+		ContentChars int      `json:"contentChars"`
+		Truncated    bool     `json:"truncated"`
+		MaxChars     int      `json:"maxChars"`
+		Tags         []string `json:"tags"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", fmt.Errorf("byz-search document decode: %w", err)
+	}
+
+	content := out.Content
+	// Optional client-side tighten if model requested a smaller max.
+	if maxChars > 0 {
+		runes := []rune(content)
+		if len(runes) > maxChars {
+			content = string(runes[:maxChars])
+			out.Truncated = true
+			out.ContentChars = maxChars
+		}
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"id":           out.ID,
+		"title":        out.Title,
+		"source":       out.Source,
+		"path":         out.Path,
+		"tags":         out.Tags,
+		"contentChars": out.ContentChars,
+		"truncated":    out.Truncated,
+		"content":      content,
 		"scope": map[string]string{
 			"organizationId": organizationID,
-			"tenantId":       strings.TrimSpace(tenantID),
 			"userId":         strings.TrimSpace(userID),
 		},
-		"hits": hits,
 	})
 	return string(payload), nil
 }

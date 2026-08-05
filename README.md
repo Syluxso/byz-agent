@@ -29,7 +29,8 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 | Tool | Backend | Scope |
 |------|---------|--------|
 | `fetch_url` | byz-fetch | Public web (SSRF-safe) |
-| `search` | byz-search | **Forced** from chat run: `organizationId` + `userId` (shared docs or owned by user). Tenant is **not** applied (org-wide corpus). Model only supplies `q` / `size`. |
+| `search` | byz-search | Snippets + ids. Scope: run `organizationId` + `userId` (shared-or-mine). Model: `q` / `size`. |
+| `get_document` | byz-search `GET /api/v1/documents/{id}` | Full indexed text for one hit id. Same org/user scope. Model: `id` (+ optional `maxChars`). |
 
 Both tools use IAM **client_credentials** (same `IAM_CLIENT_ID` / secret). Search requires byz-search to treat the agent org as platform admin (`BYZ_ADMIN_ORGANIZATION_ID` = Byz org UUID) so agent may pass `organizationId` for the run’s customer org.
 

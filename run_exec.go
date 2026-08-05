@@ -232,6 +232,15 @@ func (e *RunExecutor) runTool(ctx context.Context, run Run, tc ToolCall) (string
 		// Do not pass tenant — most indexed docs are org-wide (null tenant_id);
 		// forcing chat tenant was hiding the corpus.
 		return e.search.Search(toolCtx, run.OrganizationID, "", run.UserID, q, size)
+	case "get_document":
+		if e.search == nil || !e.search.Enabled() {
+			return "", errors.New("get_document is not configured")
+		}
+		id := toolArgString(args, "id")
+		maxChars := toolArgInt(args, "maxChars", 0)
+		toolCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return e.search.GetDocument(toolCtx, run.OrganizationID, run.UserID, id, maxChars)
 	default:
 		return "", errors.New("unknown tool: " + name)
 	}
