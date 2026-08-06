@@ -7,7 +7,7 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 | HTTP | `8103` (health / logs only) |
 | DB | `postgres://db:db@127.0.0.1:5439/chat` |
 | Consume | `byz.chat.turn` (group `byz-agent`) → evolving to `run.requested` |
-| Produce | `byz.chat.context` (`context.updated`), `byz.chat.conversation` (`conversation.updated`) |
+| Produce | `byz.chat.context`, `byz.chat.conversation`, `byz.agent.tool` (`tool.completed` / `tool.failed` per tool call) |
 
 ## Behavior (current)
 
@@ -46,6 +46,7 @@ Both tools use IAM **client_credentials** (same `IAM_CLIENT_ID` / secret). Searc
 | `KAFKA_TOPIC_TURNS` | `byz.chat.turn` |
 | `KAFKA_TOPIC_CONTEXT` | `byz.chat.context` |
 | `KAFKA_TOPIC_CONVERSATIONS` | `byz.chat.conversation` |
+| `KAFKA_TOPIC_TOOLS` | `byz.agent.tool` |
 | `COMPACT_TOKEN_THRESHOLD` | `2500` |
 | `COMPACT_MIN_TURNS` | `16` |
 | `COMPACT_TAIL_TURNS` | `10` |

@@ -22,6 +22,7 @@ func main() {
 	runsTopic := env("KAFKA_TOPIC_RUNS", "byz.chat.run")
 	contextTopic := env("KAFKA_TOPIC_CONTEXT", "byz.chat.context")
 	conversationsTopic := env("KAFKA_TOPIC_CONVERSATIONS", "byz.chat.conversation")
+	toolsTopic := env("KAFKA_TOPIC_TOOLS", "byz.agent.tool")
 	kafkaProduce := envBool("KAFKA_ENABLED", true)
 	envAPIKey := env("XAI_API_KEY", "")
 	envBaseURL := env("GROK_API_BASE", "https://api.x.ai/v1")
@@ -46,10 +47,11 @@ func main() {
 	}
 	defer store.Close()
 
-	pub, err := NewKafkaPublisher(splitCSV(kafkaBootstrap), kafkaProduce, contextTopic, conversationsTopic, turnsTopic, runsTopic)
+	pub, err := NewKafkaPublisher(splitCSV(kafkaBootstrap), kafkaProduce, contextTopic, conversationsTopic, turnsTopic, runsTopic, toolsTopic)
 	if err != nil {
 		log.Fatalf("kafka producer: %v", err)
 	}
+	log.Printf("kafka tools topic=%s", toolsTopic)
 	defer pub.Close()
 	publisher = pub
 

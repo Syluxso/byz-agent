@@ -71,16 +71,41 @@ type RunRequestedEvent struct {
 	MaxSteps       int     `json:"maxSteps"`
 }
 
+// AgentToolEvent is emitted on byz.agent.tool for each Pax tool invocation.
+// Types: tool.completed | tool.failed. Never includes full tool result bodies.
+type AgentToolEvent struct {
+	EventID        string         `json:"eventId"`
+	Type           string         `json:"type"` // tool.completed | tool.failed
+	OccurredAt     string         `json:"occurredAt"`
+	OrganizationID string         `json:"organizationId"`
+	TenantID       *string        `json:"tenantId,omitempty"`
+	UserID         string         `json:"userId"`
+	ConversationID string         `json:"conversationId"`
+	RunID          string         `json:"runId"`
+	Tool           string         `json:"tool"`      // fetch_url | search | get_document | …
+	ToolCallID     string         `json:"toolCallId,omitempty"`
+	Step           int            `json:"step,omitempty"` // agent loop step
+	OK             bool           `json:"ok"`
+	LatencyMs      int64          `json:"latencyMs"`
+	Error          string         `json:"error,omitempty"`
+	// Safe, small args (no secrets / no huge payloads)
+	Args map[string]any `json:"args,omitempty"`
+	// Result metadata only (chars, hitCount, truncated, status codes, etc.)
+	ResultMeta map[string]any `json:"resultMeta,omitempty"`
+	Source     string         `json:"source"` // always "byz-agent" / "pax"
+}
+
 type KafkaPublisher struct {
 	client             *kgo.Client
 	contextTopic       string
 	conversationsTopic string
 	turnsTopic         string
 	runsTopic          string
+	toolsTopic         string
 	enabled            bool
 }
 
-func NewKafkaPublisher(brokers []string, enabled bool, contextTopic, conversationsTopic, turnsTopic, runsTopic string) (*KafkaPublisher, error) {
+func NewKafkaPublisher(brokers []string, enabled bool, contextTopic, conversationsTopic, turnsTopic, runsTopic, toolsTopic string) (*KafkaPublisher, error) {
 	if !enabled {
 		return &KafkaPublisher{enabled: false}, nil
 	}
@@ -95,6 +120,9 @@ func NewKafkaPublisher(brokers []string, enabled bool, contextTopic, conversatio
 	}
 	if runsTopic == "" {
 		runsTopic = "byz.chat.run"
+	}
+	if toolsTopic == "" {
+		toolsTopic = "byz.agent.tool"
 	}
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
@@ -113,6 +141,7 @@ func NewKafkaPublisher(brokers []string, enabled bool, contextTopic, conversatio
 		conversationsTopic: conversationsTopic,
 		turnsTopic:         turnsTopic,
 		runsTopic:          runsTopic,
+		toolsTopic:         toolsTopic,
 		enabled:            true,
 	}, nil
 }
@@ -187,6 +216,35 @@ func (p *KafkaPublisher) PublishTurn(ev TurnCreatedEvent) {
 
 func (p *KafkaPublisher) PublishRunRequested(ev RunRequestedEvent) {
 	p.produce(p.runsTopic, ev.ConversationID, ev)
+}
+
+// PublishTool emits tool.completed / tool.failed on byz.agent.tool.
+// Key = organizationId so consumers can partition by tenant/org.
+func (p *KafkaPublisher) PublishTool(ev AgentToolEvent) {
+	if ev.EventID == "" {
+		ev.EventID = uuid.NewString()
+	}
+	if ev.OccurredAt == "" {
+		ev.OccurredAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if ev.Source == "" {
+		ev.Source = "byz-agent"
+	}
+	if ev.Type == "" {
+		if ev.OK {
+			ev.Type = "tool.completed"
+		} else {
+			ev.Type = "tool.failed"
+		}
+	}
+	key := ev.OrganizationID
+	if key == "" {
+		key = ev.RunID
+	}
+	if key == "" {
+		key = ev.ConversationID
+	}
+	p.produce(p.toolsTopic, key, ev)
 }
 
 func turnEvent(conv Conversation, turn PersistedTurn) TurnCreatedEvent {

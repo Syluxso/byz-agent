@@ -166,7 +166,7 @@ func (e *RunExecutor) executeClaimed(ctx context.Context, run Run) error {
 			if status, err := e.store.RunStatus(ctx, run.ID); err == nil && status == "cancelled" {
 				return e.finishCancelled(ctx, run)
 			}
-			result, toolErr := e.runTool(ctx, run, tc)
+			result, toolErr := e.runToolTracked(ctx, run, tc, step)
 			if toolErr != nil {
 				result = `{"error":` + jsonQuote(toolErr.Error()) + `}`
 			}
@@ -228,6 +228,44 @@ func (e *RunExecutor) executeClaimed(ctx context.Context, run Run) error {
 	return nil
 }
 
+// runToolTracked executes a tool, writes run_steps already handled by caller for tool_result,
+// and always emits a Kafka tool event (metadata only).
+func (e *RunExecutor) runToolTracked(ctx context.Context, run Run, tc ToolCall, step int) (string, error) {
+	started := time.Now()
+	name := strings.TrimSpace(tc.Function.Name)
+	args := parseToolArgs(tc.Function.Arguments)
+	safeArgs := summarizeToolArgs(name, args)
+
+	result, err := e.runTool(ctx, run, tc)
+	latency := time.Since(started).Milliseconds()
+	ok := err == nil
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	}
+	meta := summarizeToolResult(name, result, ok)
+
+	if publisher != nil {
+		publisher.PublishTool(AgentToolEvent{
+			OrganizationID: run.OrganizationID,
+			TenantID:       run.TenantID,
+			UserID:         run.UserID,
+			ConversationID: run.ConversationID,
+			RunID:          run.ID,
+			Tool:           name,
+			ToolCallID:     tc.ID,
+			Step:           step,
+			OK:             ok,
+			LatencyMs:      latency,
+			Error:          errText,
+			Args:           safeArgs,
+			ResultMeta:     meta,
+			Source:         "byz-agent",
+		})
+	}
+	return result, err
+}
+
 func (e *RunExecutor) runTool(ctx context.Context, run Run, tc ToolCall) (string, error) {
 	name := strings.TrimSpace(tc.Function.Name)
 	args := parseToolArgs(tc.Function.Arguments)
@@ -265,6 +303,92 @@ func (e *RunExecutor) runTool(ctx context.Context, run Run, tc ToolCall) (string
 		return e.search.GetDocument(toolCtx, run.OrganizationID, run.UserID, id, maxChars)
 	default:
 		return "", errors.New("unknown tool: " + name)
+	}
+}
+
+// summarizeToolArgs keeps only small, non-sensitive fields for Kafka audit.
+func summarizeToolArgs(tool string, args map[string]any) map[string]any {
+	out := map[string]any{}
+	switch tool {
+	case "fetch_url":
+		if u := toolArgString(args, "url"); u != "" {
+			out["url"] = truncate(u, 500)
+		}
+		if n := toolArgInt(args, "maxChars", 0); n > 0 {
+			out["maxChars"] = n
+		}
+	case "search":
+		if q := toolArgString(args, "q"); q != "" {
+			out["q"] = truncate(q, 500)
+		}
+		if n := toolArgInt(args, "size", 0); n > 0 {
+			out["size"] = n
+		}
+	case "get_document":
+		if id := toolArgString(args, "id"); id != "" {
+			out["id"] = id
+		}
+		if n := toolArgInt(args, "maxChars", 0); n > 0 {
+			out["maxChars"] = n
+		}
+	default:
+		// Generic: only string/number keys, truncated strings, skip large blobs.
+		for k, v := range args {
+			switch t := v.(type) {
+			case string:
+				out[k] = truncate(t, 200)
+			case float64, int, int64, bool:
+				out[k] = t
+			}
+		}
+	}
+	return out
+}
+
+// summarizeToolResult extracts metadata from tool JSON without full bodies.
+func summarizeToolResult(tool, result string, ok bool) map[string]any {
+	meta := map[string]any{
+		"ok":    ok,
+		"chars": len(result),
+	}
+	if !ok || strings.TrimSpace(result) == "" {
+		return meta
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(result), &m); err != nil {
+		return meta
+	}
+	switch tool {
+	case "fetch_url":
+		copyMetaKeys(meta, m, "status", "title", "truncated", "url", "finalUrl")
+	case "search":
+		if total, ok := m["total"]; ok {
+			meta["total"] = total
+		}
+		if hc, ok := m["hitCount"]; ok {
+			meta["hitCount"] = hc
+		}
+		if hits, ok := m["hits"].([]any); ok {
+			meta["hitsReturned"] = len(hits)
+		}
+		if q, ok := m["q"].(string); ok {
+			meta["q"] = truncate(q, 200)
+		}
+	case "get_document":
+		copyMetaKeys(meta, m, "id", "title", "source", "truncated", "contentChars")
+	}
+	return meta
+}
+
+func copyMetaKeys(dst, src map[string]any, keys ...string) {
+	for _, k := range keys {
+		if v, ok := src[k]; ok {
+			if s, ok := v.(string); ok {
+				dst[k] = truncate(s, 300)
+			} else {
+				dst[k] = v
+			}
+		}
 	}
 }
 
