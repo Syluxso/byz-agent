@@ -41,10 +41,26 @@ type ToolDefFunc struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
+// TokenUsage is LLM billing usage from the provider (OpenAI-compatible).
+type TokenUsage struct {
+	PromptTokens     int `json:"promptTokens"`
+	CompletionTokens int `json:"completionTokens"`
+	TotalTokens      int `json:"totalTokens"`
+}
+
+func (u TokenUsage) Add(other TokenUsage) TokenUsage {
+	return TokenUsage{
+		PromptTokens:     u.PromptTokens + other.PromptTokens,
+		CompletionTokens: u.CompletionTokens + other.CompletionTokens,
+		TotalTokens:      u.TotalTokens + other.TotalTokens,
+	}
+}
+
 type ChatResponse struct {
 	Message      ChatMessage `json:"message"`
 	Model        string      `json:"model"`
 	FinishReason string      `json:"finishReason"`
+	Usage        TokenUsage  `json:"usage"`
 }
 
 type GrokClient struct {
@@ -91,6 +107,11 @@ type grokChatResponse struct {
 		FinishReason string      `json:"finish_reason"`
 		Message      ChatMessage `json:"message"`
 	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
@@ -172,10 +193,22 @@ func (g *GrokClient) ChatWithOptions(ctx context.Context, messages []ChatMessage
 	if model == "" {
 		model = g.model
 	}
+	var usage TokenUsage
+	if parsed.Usage != nil {
+		usage = TokenUsage{
+			PromptTokens:     parsed.Usage.PromptTokens,
+			CompletionTokens: parsed.Usage.CompletionTokens,
+			TotalTokens:      parsed.Usage.TotalTokens,
+		}
+		if usage.TotalTokens == 0 {
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
+	}
 	return ChatResponse{
 		Message:      out,
 		Model:        model,
 		FinishReason: parsed.Choices[0].FinishReason,
+		Usage:        usage,
 	}, nil
 }
 

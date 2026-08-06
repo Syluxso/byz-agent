@@ -15,32 +15,37 @@ import (
 var errBusy = errors.New("conversation busy")
 
 type Run struct {
-	ID             string
-	ConversationID string
-	UserTurnID     *string
-	OrganizationID string
-	TenantID       *string
-	UserID         string
-	Source         string
-	Profile        string
-	Status         string
-	ErrorText      *string
-	MaxSteps       int
-	Policy         json.RawMessage
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID               string
+	ConversationID   string
+	UserTurnID       *string
+	OrganizationID   string
+	TenantID         *string
+	UserID           string
+	Source           string
+	Profile          string
+	Status           string
+	ErrorText        *string
+	MaxSteps         int
+	Policy           json.RawMessage
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 type PersistedTurn struct {
-	ID             string
-	ConversationID string
-	Seq            int
-	Role           string
-	Content        string
-	Model          *string
-	TokenEstimate  int
-	EventID        string
-	CreatedAt      time.Time
+	ID               string
+	ConversationID   string
+	Seq              int
+	Role             string
+	Content          string
+	Model            *string
+	TokenEstimate    int
+	PromptTokens     int
+	CompletionTokens int
+	EventID          string
+	CreatedAt        time.Time
 }
 
 func (s *Store) migrateRuns(ctx context.Context) error {
@@ -77,6 +82,9 @@ CREATE TABLE IF NOT EXISTS chat.run_steps (
     UNIQUE (run_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_run_steps_run ON chat.run_steps(run_id, seq);
+ALTER TABLE chat.runs ADD COLUMN IF NOT EXISTS prompt_tokens INT NOT NULL DEFAULT 0;
+ALTER TABLE chat.runs ADD COLUMN IF NOT EXISTS completion_tokens INT NOT NULL DEFAULT 0;
+ALTER TABLE chat.runs ADD COLUMN IF NOT EXISTS total_tokens INT NOT NULL DEFAULT 0;
 `)
 	return err
 }
@@ -160,7 +168,7 @@ func (s *Store) RunStatus(ctx context.Context, runID string) (string, error) {
 	return status, err
 }
 
-func (s *Store) CompleteRun(ctx context.Context, runID, status, errText string) (Run, error) {
+func (s *Store) CompleteRun(ctx context.Context, runID, status, errText string, usage TokenUsage) (Run, error) {
 	if status == "" {
 		status = "completed"
 	}
@@ -170,15 +178,21 @@ func (s *Store) CompleteRun(ctx context.Context, runID, status, errText string) 
 	}
 	row := s.db.QueryRowContext(ctx, `
 UPDATE chat.runs
-SET status = $2, error_text = $3, completed_at = now(), updated_at = now()
+SET status = $2, error_text = $3, completed_at = now(), updated_at = now(),
+    prompt_tokens = $4, completion_tokens = $5, total_tokens = $6
 WHERE id = $1::uuid AND status IN ('queued', 'running', 'cancelled')
 RETURNING id::text, conversation_id::text, user_turn_id::text, organization_id::text, tenant_id::text, user_id::text,
   source, profile, status, error_text, max_steps, policy_json, created_at, updated_at`,
-		runID, status, errArg,
+		runID, status, errArg, usage.PromptTokens, usage.CompletionTokens, usage.TotalTokens,
 	)
 	r, err := scanRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.GetRun(ctx, runID)
+	}
+	if err == nil {
+		r.PromptTokens = usage.PromptTokens
+		r.CompletionTokens = usage.CompletionTokens
+		r.TotalTokens = usage.TotalTokens
 	}
 	return r, err
 }
@@ -214,7 +228,7 @@ VALUES (
 	return err
 }
 
-func (s *Store) AppendAssistantTurn(ctx context.Context, conversationID, orgID, userID, content string, model *string) (PersistedTurn, Conversation, error) {
+func (s *Store) AppendAssistantTurn(ctx context.Context, conversationID, orgID, userID, content string, model *string, usage TokenUsage) (PersistedTurn, Conversation, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return PersistedTurn{}, Conversation{}, err
@@ -252,7 +266,13 @@ SELECT COALESCE(MAX(seq), 0) + 1 FROM chat.turns WHERE conversation_id = $1::uui
 	}
 
 	eventID := uuid.NewString()
-	tokenEst := EstimateTokens(content)
+	// Prefer provider totals for the run; fall back to content heuristic for the turn body only.
+	tokenEst := usage.TotalTokens
+	if tokenEst <= 0 {
+		tokenEst = EstimateTokens(content)
+	}
+	promptTok := usage.PromptTokens
+	completionTok := usage.CompletionTokens
 	var modelArg any
 	if model != nil && strings.TrimSpace(*model) != "" {
 		modelArg = strings.TrimSpace(*model)
@@ -261,11 +281,11 @@ SELECT COALESCE(MAX(seq), 0) + 1 FROM chat.turns WHERE conversation_id = $1::uui
 	var t PersistedTurn
 	var modelOut sql.NullString
 	err = tx.QueryRowContext(ctx, `
-INSERT INTO chat.turns (conversation_id, seq, role, content, model, token_estimate, event_id)
-VALUES ($1::uuid, $2, 'assistant', $3, $4, $5, $6::uuid)
-RETURNING id::text, conversation_id::text, seq, role, content, model, token_estimate, event_id::text, created_at`,
-		conversationID, nextSeq, content, modelArg, tokenEst, eventID,
-	).Scan(&t.ID, &t.ConversationID, &t.Seq, &t.Role, &t.Content, &modelOut, &t.TokenEstimate, &t.EventID, &t.CreatedAt)
+INSERT INTO chat.turns (conversation_id, seq, role, content, model, token_estimate, prompt_tokens, completion_tokens, event_id)
+VALUES ($1::uuid, $2, 'assistant', $3, $4, $5, $6, $7, $8::uuid)
+RETURNING id::text, conversation_id::text, seq, role, content, model, token_estimate, prompt_tokens, completion_tokens, event_id::text, created_at`,
+		conversationID, nextSeq, content, modelArg, tokenEst, promptTok, completionTok, eventID,
+	).Scan(&t.ID, &t.ConversationID, &t.Seq, &t.Role, &t.Content, &modelOut, &t.TokenEstimate, &t.PromptTokens, &t.CompletionTokens, &t.EventID, &t.CreatedAt)
 	if err != nil {
 		return PersistedTurn{}, Conversation{}, err
 	}

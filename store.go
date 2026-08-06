@@ -158,6 +158,10 @@ ALTER TABLE chat.conversations
     ADD COLUMN IF NOT EXISTS active_context_id UUID NULL REFERENCES chat.contexts(id) ON DELETE SET NULL;
 ALTER TABLE chat.turns
     ADD COLUMN IF NOT EXISTS token_estimate INT NOT NULL DEFAULT 0;
+ALTER TABLE chat.turns
+    ADD COLUMN IF NOT EXISTS prompt_tokens INT NOT NULL DEFAULT 0;
+ALTER TABLE chat.turns
+    ADD COLUMN IF NOT EXISTS completion_tokens INT NOT NULL DEFAULT 0;
 `)
 	if err != nil {
 		return err

@@ -23,7 +23,9 @@ type TurnCreatedEvent struct {
 	Role           string  `json:"role"`
 	Content        string  `json:"content"`
 	Model          *string `json:"model"`
-	TokenEstimate  int     `json:"tokenEstimate"`
+	TokenEstimate    int `json:"tokenEstimate"`
+	PromptTokens     int `json:"promptTokens,omitempty"`
+	CompletionTokens int `json:"completionTokens,omitempty"`
 }
 
 type ContextUpdatedEvent struct {
@@ -201,7 +203,9 @@ func turnEvent(conv Conversation, turn PersistedTurn) TurnCreatedEvent {
 		Role:           turn.Role,
 		Content:        turn.Content,
 		Model:          turn.Model,
-		TokenEstimate:  turn.TokenEstimate,
+		TokenEstimate:    turn.TokenEstimate,
+		PromptTokens:     turn.PromptTokens,
+		CompletionTokens: turn.CompletionTokens,
 	}
 }
 
