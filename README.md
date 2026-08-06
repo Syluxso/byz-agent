@@ -31,6 +31,7 @@ Async intelligence / execution worker for Byzantine chat. Shares the **chat** Po
 | `fetch_url` | byz-fetch | Public web (SSRF-safe) |
 | `search` | byz-search | Snippets + ids. Scope: run `organizationId` + `userId` (shared-or-mine). Model: `q` / `size`. |
 | `get_document` | byz-search `GET /api/v1/documents/{id}` | Full indexed text for one hit id. Same org/user scope. Model: `id` (+ optional `maxChars`). |
+| `directory_me` | byz-directory `GET /api/v1/tools/directory/me` | Public profile for chat user + org + tenant names (no UUIDs). Scope from run. |
 
 Both tools use IAM **client_credentials** (same `IAM_CLIENT_ID` / secret). Search requires byz-search to treat the agent org as platform admin (`BYZ_ADMIN_ORGANIZATION_ID` = Byz org UUID) so agent may pass `organizationId` for the run’s customer org.
 
@@ -53,6 +54,7 @@ Both tools use IAM **client_credentials** (same `IAM_CLIENT_ID` / secret). Searc
 | `XAI_API_KEY` | optional fallback |
 | `BYZ_FETCH_URI` | `http://127.0.0.1:8104` (fetch_url tool) |
 | `BYZ_SEARCH_URI` | `http://127.0.0.1:8099` (search tool) |
+| `BYZ_DIRECTORY_URI` | `http://127.0.0.1:8086` (`directory_me` tool) |
 | `IAM_URL` | `http://127.0.0.1:8082` — mint service JWT for tools |
 | `IAM_CLIENT_ID` | confidential client (e.g. `byz-agent`) on Byz org |
 | `IAM_CLIENT_SECRET` | client secret |

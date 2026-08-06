@@ -21,6 +21,7 @@ export GROK_MODEL="${GROK_MODEL:-grok-4.5}"
 # Tools: fetch_url + search with IAM client_credentials JWT
 export BYZ_FETCH_URI="${BYZ_FETCH_URI:-http://127.0.0.1:8104}"
 export BYZ_SEARCH_URI="${BYZ_SEARCH_URI:-http://127.0.0.1:8099}"
+export BYZ_DIRECTORY_URI="${BYZ_DIRECTORY_URI:-http://127.0.0.1:8086}"
 export IAM_URL="${IAM_URL:-https://iam.byzantineapp.dev}"
 # export IAM_CLIENT_ID=byz-agent
 # export IAM_CLIENT_SECRET=...

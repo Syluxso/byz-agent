@@ -29,6 +29,7 @@ func main() {
 	envModel := env("GROK_MODEL", "grok-4.5")
 	fetchURI := env("BYZ_FETCH_URI", "http://127.0.0.1:8104")
 	searchURI := env("BYZ_SEARCH_URI", "http://127.0.0.1:8099")
+	directoryURI := env("BYZ_DIRECTORY_URI", "http://127.0.0.1:8086")
 	iamURL := env("IAM_URL", "http://127.0.0.1:8082")
 	iamClientID := env("IAM_CLIENT_ID", "")
 	iamClientSecret := env("IAM_CLIENT_SECRET", "")
@@ -69,6 +70,7 @@ func main() {
 	iamTokens := NewIAMTokenSource(iamURL, iamClientID, iamClientSecret)
 	fetchClient := NewFetchClient(fetchURI, iamTokens)
 	searchClient := NewSearchClient(searchURI, iamTokens)
+	directoryClient := NewDirectoryClient(directoryURI, iamTokens)
 	if fetchClient.Enabled() {
 		log.Printf("fetch_url tool enabled via %s (IAM clientId=%s)", fetchURI, iamClientID)
 	} else {
@@ -79,12 +81,18 @@ func main() {
 	} else {
 		log.Printf("search tool disabled (set BYZ_SEARCH_URI + IAM_URL + IAM_CLIENT_ID + IAM_CLIENT_SECRET)")
 	}
+	if directoryClient.Enabled() {
+		log.Printf("directory_me tool enabled via %s (IAM clientId=%s; scopes from chat run)", directoryURI, iamClientID)
+	} else {
+		log.Printf("directory_me tool disabled (set BYZ_DIRECTORY_URI + IAM credentials)")
+	}
 	executor := &RunExecutor{
 		store:      store,
 		envAPIKey:  envAPIKey,
 		envBaseURL: envBaseURL,
 		envModel:   envModel,
 		fetch:      fetchClient,
+		directory:  directoryClient,
 		search:     searchClient,
 	}
 
@@ -107,9 +115,11 @@ func main() {
 			"fetchUri":          fetchURI,
 			"searchTool":        searchClient.Enabled(),
 			"searchUri":         searchURI,
+			"directoryTool":     directoryClient.Enabled(),
+			"directoryUri":      directoryURI,
 			"iamUrl":            iamURL,
 			"iamClientId":       iamClientID,
-			"tools":             toolDefNames(enabledTools(fetchClient, searchClient)),
+			"tools":             toolDefNames(enabledTools(fetchClient, searchClient, directoryClient)),
 		}
 		if err := store.Ping(r.Context()); err != nil {
 			status = http.StatusServiceUnavailable

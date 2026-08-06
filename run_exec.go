@@ -16,6 +16,7 @@ type RunExecutor struct {
 	envModel   string
 	fetch      *FetchClient
 	search     *SearchClient
+	directory  *DirectoryClient
 }
 
 func (e *RunExecutor) HandleRunRequested(ctx context.Context, runID string) error {
@@ -59,7 +60,7 @@ func (e *RunExecutor) executeClaimed(ctx context.Context, run Run) error {
 		return err
 	}
 
-	tools := enabledTools(e.fetch, e.search)
+	tools := enabledTools(e.fetch, e.search, e.directory)
 	if len(tools) > 0 {
 		if len(msgs) > 0 && msgs[0].Role == "system" {
 			msgs[0].Content = strings.TrimSpace(msgs[0].Content) + "\n\n" + toolSystemExtra
@@ -71,8 +72,9 @@ func (e *RunExecutor) executeClaimed(ctx context.Context, run Run) error {
 		"messages":    len(msgs),
 		"tools":       len(tools),
 		"toolNames":   toolDefNames(tools),
-		"fetchTool":   e.fetch != nil && e.fetch.Enabled(),
-		"searchTool":  e.search != nil && e.search.Enabled(),
+		"fetchTool":      e.fetch != nil && e.fetch.Enabled(),
+		"searchTool":     e.search != nil && e.search.Enabled(),
+		"directoryTool":  e.directory != nil && e.directory.Enabled(),
 	})
 
 	client, err := e.resolveClient(ctx, run.OrganizationID)
@@ -301,6 +303,13 @@ func (e *RunExecutor) runTool(ctx context.Context, run Run, tc ToolCall) (string
 		toolCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		return e.search.GetDocument(toolCtx, run.OrganizationID, run.UserID, id, maxChars)
+	case "directory_me":
+		if e.directory == nil || !e.directory.Enabled() {
+			return "", errors.New("directory_me is not configured")
+		}
+		toolCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return e.directory.Whoami(toolCtx, run.OrganizationID, run.UserID)
 	default:
 		return "", errors.New("unknown tool: " + name)
 	}
@@ -331,6 +340,8 @@ func summarizeToolArgs(tool string, args map[string]any) map[string]any {
 		if n := toolArgInt(args, "maxChars", 0); n > 0 {
 			out["maxChars"] = n
 		}
+	case "directory_me":
+		// no args
 	default:
 		// Generic: only string/number keys, truncated strings, skip large blobs.
 		for k, v := range args {
@@ -376,6 +387,23 @@ func summarizeToolResult(tool, result string, ok bool) map[string]any {
 		}
 	case "get_document":
 		copyMetaKeys(meta, m, "id", "title", "source", "truncated", "contentChars")
+	case "directory_me":
+		if p, ok := m["person"].(map[string]any); ok {
+			if n, ok := p["displayName"].(string); ok {
+				meta["displayName"] = truncate(n, 120)
+			}
+			if e, ok := p["email"].(string); ok {
+				meta["email"] = truncate(e, 120)
+			}
+		}
+		if o, ok := m["organization"].(map[string]any); ok {
+			if n, ok := o["displayName"].(string); ok {
+				meta["orgDisplayName"] = truncate(n, 120)
+			}
+		}
+		if t, ok := m["tenants"].([]any); ok {
+			meta["tenantCount"] = len(t)
+		}
 	}
 	return meta
 }

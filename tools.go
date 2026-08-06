@@ -18,6 +18,7 @@ const toolSystemExtra = `You have tools for live data. Rules:
 - fetch_url is for public http(s) pages only.
 - search finds internal indexed docs (snippets + ids). Scope is org + shared-or-mine automatically.
 - get_document loads the full indexed text for one search hit id. Use after search when the user needs the whole document, not only a snippet.
+- directory_me returns the current chat user's public directory profile (name, email, phone, org, tenants) — no ids. Use for who the user is / their company.
 - Prefer answering from conversation context when a tool is unnecessary.
 - After tools return, give a clear final answer to the user.`
 
@@ -105,14 +106,32 @@ func getDocumentToolDef() ToolDef {
 	}
 }
 
+func directoryMeToolDef() ToolDef {
+	return ToolDef{
+		Type: "function",
+		Function: ToolDefFunc{
+			Name: "directory_me",
+			Description: "Return the current chat user's public directory information: display name, email, phone/website if set, org role, organization display name and public contact, and tenant memberships (name/slug/role only). " +
+				"Scope is automatic from the session — you cannot look up other users. No internal UUIDs are returned. Use when you need to know who the user is or their company/tenants.",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+	}
+}
+
 // enabledTools returns the tool defs currently available to the model.
-func enabledTools(fetch *FetchClient, search *SearchClient) []ToolDef {
+func enabledTools(fetch *FetchClient, search *SearchClient, directory *DirectoryClient) []ToolDef {
 	var tools []ToolDef
 	if fetch != nil && fetch.Enabled() {
 		tools = append(tools, fetchURLToolDef())
 	}
 	if search != nil && search.Enabled() {
 		tools = append(tools, searchToolDef(), getDocumentToolDef())
+	}
+	if directory != nil && directory.Enabled() {
+		tools = append(tools, directoryMeToolDef())
 	}
 	return tools
 }
@@ -451,6 +470,71 @@ func (c *SearchClient) GetDocument(ctx context.Context, organizationID, userID, 
 		},
 	})
 	return string(payload), nil
+}
+
+// DirectoryClient calls byz-directory tools endpoints with IAM service JWT.
+type DirectoryClient struct {
+	baseURL string
+	tokens  *IAMTokenSource
+	http    *http.Client
+}
+
+func NewDirectoryClient(baseURL string, tokens *IAMTokenSource) *DirectoryClient {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	return &DirectoryClient{
+		baseURL: baseURL,
+		tokens:  tokens,
+		http:    &http.Client{Timeout: 20 * time.Second},
+	}
+}
+
+func (c *DirectoryClient) Enabled() bool {
+	return c != nil && c.baseURL != "" && c.tokens != nil && c.tokens.Configured()
+}
+
+// Whoami loads public directory facts for the chat run's user + org (no UUIDs in response).
+func (c *DirectoryClient) Whoami(ctx context.Context, organizationID, userID string) (string, error) {
+	if !c.Enabled() {
+		return "", fmt.Errorf("directory_me tool not configured")
+	}
+	organizationID = strings.TrimSpace(organizationID)
+	userID = strings.TrimSpace(userID)
+	if organizationID == "" || userID == "" {
+		return "", fmt.Errorf("organization and user required")
+	}
+	token, err := c.tokens.Token(ctx)
+	if err != nil {
+		return "", fmt.Errorf("iam token for directory: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/tools/directory/me", nil)
+	if err != nil {
+		return "", err
+	}
+	qv := req.URL.Query()
+	qv.Set("organizationId", organizationID)
+	qv.Set("userId", userID)
+	req.URL.RawQuery = qv.Encode()
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("byz-directory tools status %d: %s", resp.StatusCode, truncate(string(raw), 300))
+	}
+	// Pass through public JSON (already UUID-free from directory tools API).
+	var pretty any
+	if err := json.Unmarshal(raw, &pretty); err != nil {
+		return string(raw), nil
+	}
+	out, _ := json.Marshal(pretty)
+	return string(out), nil
 }
 
 func parseToolArgs(args string) map[string]any {
