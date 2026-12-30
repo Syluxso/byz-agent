@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/Syluxso/byz-platform/iam"
+
 	"context"
 	"log"
 	"net/http"
@@ -128,7 +130,18 @@ func main() {
 		}
 		writeJSON(w, status, body)
 	}))
-	mux.HandleFunc("/api/v1/admin/logs", withCORS(func(w http.ResponseWriter, r *http.Request) {
+	// The log tail is operators only (BYZ-73). If IAM's key set can't be loaded
+	// at start, the route answers 503 instead of opening up.
+	var logsVerifier tokenValidator
+	if v, err := iam.NewVerifier(ctx, iam.Options{
+		JWKSURL: env("IAM_JWKS_URL", "https://iam.byzantineapp.dev/.well-known/jwks.json"),
+		Realm:   "byz-agent",
+	}); err != nil {
+		log.Printf("admin logs disabled: %v", err)
+	} else {
+		logsVerifier = v
+	}
+	mux.HandleFunc("/api/v1/admin/logs", withCORS(requireOperator(logsVerifier, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -140,7 +153,7 @@ func main() {
 			}
 		}
 		writeJSON(w, http.StatusOK, logs.Tail(lines, r.URL.Query().Get("level")))
-	}))
+	})))
 	mux.HandleFunc("/api/v1/ping", withCORS(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost && r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
